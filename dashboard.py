@@ -270,7 +270,20 @@ def is_run_day(cycle, d):
 today = now_kst().date()
 if 's_date' not in st.session_state: st.session_state.s_date = today - timedelta(days=6)
 if 'e_date' not in st.session_state: st.session_state.e_date = today
-if 'site' not in st.session_state: st.session_state.site = "음성"
+# 계정별 화면 권한 (Streamlit secrets [roles]: 아이디 = "음성" / "용인" / "전체", 없으면 "음성")
+def get_role(uid):
+    try:
+        r = str(dict(st.secrets["roles"]).get(uid, "음성")).strip()
+    except Exception:
+        r = "음성"
+    return r if r in ("음성", "용인", "전체") else "음성"
+
+
+st.session_state.role = get_role(st.session_state.user_id)
+if st.session_state.role in ("음성", "용인"):
+    st.session_state.site = st.session_state.role          # 한 센터 권한이면 그 센터만
+elif 'site' not in st.session_state:
+    st.session_state.site = "음성"
 
 try:
     f_df = load_rpa_log_from_nas(st.session_state.s_date, st.session_state.e_date)
@@ -331,28 +344,33 @@ with col_left:
     """, unsafe_allow_html=True)
 
 with col_right:
-    btn_col = st.columns([1, 1, 1, 1, 1, 1.2, 4.5])
-    # 센터 선택: 음성 = 기존 업무, 용인 = 신규 RPA PC 피킹지 업무 (선택된 쪽은 파란 버튼)
-    if btn_col[0].button("음성", type="primary" if st.session_state.site == "음성" else "secondary"):
-        st.session_state.site = "음성"
-        st.rerun()
-    if btn_col[1].button("용인", type="primary" if st.session_state.site == "용인" else "secondary"):
-        st.session_state.site = "용인"
-        st.rerun()
-    if btn_col[2].button("오늘"):
+    is_all = st.session_state.role == "전체"
+    btn_col = st.columns(([1, 1] if is_all else []) + [1, 1, 1, 1.2, 4.5])
+    k = 0
+    if is_all:
+        # 센터 선택(전체 권한만): 음성 = 기존 업무, 용인 = 신규 RPA PC 피킹지 업무 (선택된 쪽은 파란 버튼)
+        if btn_col[0].button("음성", type="primary" if st.session_state.site == "음성" else "secondary"):
+            st.session_state.site = "음성"
+            st.rerun()
+        if btn_col[1].button("용인", type="primary" if st.session_state.site == "용인" else "secondary"):
+            st.session_state.site = "용인"
+            st.rerun()
+        k = 2
+    if btn_col[k].button("오늘"):
         st.session_state.s_date, st.session_state.e_date = today, today
         st.rerun()
-    if btn_col[3].button("7일"):
+    if btn_col[k + 1].button("7일"):
         st.session_state.s_date, st.session_state.e_date = today - timedelta(days=6), today
         st.rerun()
-    if btn_col[4].button("30일"):
+    if btn_col[k + 2].button("30일"):
         st.session_state.s_date, st.session_state.e_date = today - timedelta(days=29), today
         st.rerun()
-    if btn_col[5].button("로그아웃"):
+    if btn_col[k + 3].button("로그아웃"):
         st.session_state.logged_in = False
+        st.session_state.pop("site", None)
         st.rerun()
 
-    with btn_col[6]:
+    with btn_col[k + 4]:
         sub_col1, sub_col2, sub_col3 = st.columns([3, 1, 1])
         picked = sub_col1.date_input("날짜", [st.session_state.s_date, st.session_state.e_date], label_visibility="collapsed", key="date_picker_input")
         if sub_col2.button("조회"):
