@@ -143,10 +143,11 @@ def load_rpa_log_from_nas(start_date, end_date):
 
 # 업무 마스터 로드 (NAS의 업무마스터.csv) — 전체 RPA 리스트 + 주기
 @st.cache_data(ttl=300)
-def load_master_from_nas():
+def load_master_from_nas(name="업무마스터.csv"):
     import requests, io
+    from urllib.parse import quote
     cfg = st.secrets["nas"]
-    master_url = cfg["url"].rsplit("/", 1)[0] + "/업무마스터.csv"
+    master_url = cfg["url"].rsplit("/", 1)[0] + "/" + quote(name)
     r = requests.get(master_url, auth=(cfg["user"], cfg["password"]), timeout=15)
     r.raise_for_status()
     m = pd.read_csv(io.StringIO(r.content.decode("utf-8-sig")), dtype=str)
@@ -154,6 +155,93 @@ def load_master_from_nas():
         m[c] = m[c].astype(str).str.replace("﻿", "", regex=False).str.strip()
     m["순번"] = pd.to_numeric(m["순번"], errors="coerce").fillna(0).astype(int)
     return m
+
+# ─────────────────────────────────────────────────────────────
+# ⚙️ 업무 설정 (신규 RPA PC 피킹지 업무) — 2026-12-03 추가
+#   NAS RPA_log/rpa_설정.csv 의 실행시각·요일·받는사람을 고치면
+#   RPA PC의 rpa_sync.py 가 10분 안에 mail.ini·작업 스케줄러에 적용하고
+#   결과를 rpa_설정_적용.csv 로 올린다. 변경 이력은 rpa_설정_변경이력.csv
+# ─────────────────────────────────────────────────────────────
+SET_NAME, SET_RESULT, SET_HIST = "rpa_설정.csv", "rpa_설정_적용.csv", "rpa_설정_변경이력.csv"
+SET_COLS = ["업무", "작업이름", "실행파일", "메일설정", "실행시각", "요일", "받는사람",
+            "허용시작", "허용끝", "수정자", "수정일시"]
+SET_EDIT = ["실행시각", "요일", "받는사람"]
+SET_DAYS = ["월", "화", "수", "목", "금", "토", "일"]
+
+
+def _nas_file_url(name):
+    from urllib.parse import quote
+    return st.secrets["nas"]["url"].rsplit("/", 1)[0] + "/" + quote(name)
+
+
+def _nas_read(name):
+    import requests
+    cfg = st.secrets["nas"]
+    r = requests.get(_nas_file_url(name), auth=(cfg["user"], cfg["password"]), timeout=15)
+    if r.status_code == 404:
+        return None
+    r.raise_for_status()
+    return r.content.decode("utf-8-sig")
+
+
+def _nas_write(name, text):
+    import requests
+    cfg = st.secrets["nas"]
+    r = requests.put(_nas_file_url(name), data=text.encode("utf-8-sig"),
+                     auth=(cfg["user"], cfg["password"]), timeout=30)
+    r.raise_for_status()
+
+
+def _set_check(row):
+    """rpa_sync.py 와 같은 기준으로 검사. (정리된 값, 오류문구) 반환"""
+    t = str(row["실행시각"]).strip()
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", t)
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        return None, f"실행시각 형식 오류 '{t}' (예: 01:15)"
+    t = f"{int(m.group(1)):02d}:{m.group(2)}"
+    lo, hi = str(row["허용시작"]).strip(), str(row["허용끝"]).strip()
+    if not (lo <= t <= hi):
+        return None, f"실행시각 {t} 는 허용 시간대({lo}~{hi}) 밖입니다 (출고일 계산이 달라짐)"
+    d = str(row["요일"]).replace(" ", "").replace("·", ",")
+    if d in ("", "매일"):
+        d = "매일"
+    else:
+        ds = [x for x in d.split(",") if x]
+        bad = [x for x in ds if x not in SET_DAYS]
+        if bad:
+            return None, f"요일 형식 오류 {','.join(bad)} (월,화,수,목,금,토,일 또는 매일)"
+        ds = sorted(set(ds), key=SET_DAYS.index)
+        d = "매일" if len(ds) == 7 else ",".join(ds)
+    ms = [a.strip() for a in str(row["받는사람"]).replace(",", ";").split(";") if a.strip()]
+    if not ms:
+        return None, "받는사람이 비어 있습니다"
+    bad = [a for a in ms if not re.fullmatch(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", a)]
+    if bad:
+        return None, f"메일 주소 형식 오류: {', '.join(bad)}"
+    return {"실행시각": t, "요일": d, "받는사람": "; ".join(ms)}, ""
+
+
+# 센터 구분: 음성 = 기존 업무마스터.csv, 용인 = 업무마스터_용인.csv (신규 RPA PC 피킹지, 2026-12-03)
+SITE_MASTER = {"음성": "업무마스터.csv", "용인": "업무마스터_용인.csv"}
+
+
+def _cycle_from_days(days):
+    d = str(days).replace(" ", "")
+    if d in ("", "매일"):
+        return "7회/주"
+    ds = [x for x in d.split(",") if x]
+    return f"{len(ds)}회/주({','.join(ds)})"
+
+
+@st.cache_data(ttl=60)
+def load_yongin_settings():
+    """NAS rpa_설정.csv → 업무별 실행시각·요일 (용인 화면 실행시간 칸과 마스터 대체용)"""
+    import io as _io
+    t = _nas_read(SET_NAME)
+    if not t:
+        return pd.DataFrame(columns=SET_COLS)
+    return pd.read_csv(_io.StringIO(t), dtype=str, keep_default_na=False)
+
 
 # 주기와 날짜로 '그 날이 구동일인지' 판정
 def is_run_day(cycle, d):
@@ -182,6 +270,7 @@ def is_run_day(cycle, d):
 today = now_kst().date()
 if 's_date' not in st.session_state: st.session_state.s_date = today - timedelta(days=6)
 if 'e_date' not in st.session_state: st.session_state.e_date = today
+if 'site' not in st.session_state: st.session_state.site = "음성"
 
 try:
     f_df = load_rpa_log_from_nas(st.session_state.s_date, st.session_state.e_date)
@@ -190,9 +279,40 @@ except Exception as ex:
     f_df = pd.DataFrame(columns=['RPA명', '실행주기', '수행시간', '주관부서', '날짜', '상태', '구동시간', '에러내용', 'hour', '날짜_표시'])
 
 try:
-    master_df = load_master_from_nas()
+    master_df = load_master_from_nas(SITE_MASTER[st.session_state.site])
 except Exception:
     master_df = pd.DataFrame(columns=['순번', 'RPA명', '주관부서', '실행주기'])
+
+yg_set = pd.DataFrame(columns=SET_COLS)
+if st.session_state.site == "음성":
+    # 음성 화면은 기존과 같게 — 용인 업무 로그는 빼고 집계
+    try:
+        _yg_names = set(load_master_from_nas(SITE_MASTER["용인"])["RPA명"])
+    except Exception:
+        try:
+            _yg_names = set(load_yongin_settings()["업무"])
+        except Exception:
+            _yg_names = set()
+    f_df = f_df[~f_df["RPA명"].isin(_yg_names)].copy()
+elif st.session_state.site == "용인":
+    try:
+        yg_set = load_yongin_settings()
+    except Exception:
+        pass
+    if master_df.empty and not yg_set.empty:        # 용인 마스터 파일이 없으면 업무 설정 파일로 대신 만듦
+        master_df = pd.DataFrame({
+            "순번": range(1, len(yg_set) + 1), "RPA명": yg_set["업무"], "주관부서": "물류영업팀",
+            "실행주기": yg_set["요일"].map(_cycle_from_days), "실행시간": yg_set["실행시각"]})
+    # 용인 화면은 용인 업무 로그만
+    f_df = f_df[f_df["RPA명"].isin(master_df["RPA명"])].copy()
+    # 실행시간은 업무 설정(대시보드에서 바꾼 값)을 우선 표시
+    if not yg_set.empty and "RPA명" in master_df.columns:
+        _t = dict(zip(yg_set["업무"], yg_set["실행시각"]))
+        _d = dict(zip(yg_set["업무"], yg_set["요일"]))
+        master_df["실행시간"] = [_t.get(n, master_df.loc[i, "실행시간"] if "실행시간" in master_df.columns else "-")
+                              for i, n in zip(master_df.index, master_df["RPA명"])]
+        master_df["실행주기"] = [_cycle_from_days(_d[n]) if n in _d else c
+                              for n, c in zip(master_df["RPA명"], master_df["실행주기"])]
 
 col_left, col_right = st.columns([1, 1], vertical_alignment="center")
 
@@ -205,27 +325,34 @@ with col_left:
                 <h1 style="margin: 0; font-size: 38px; font-weight: 900; color: #1E2732; line-height:1;">
                     RPA <span style="color: #4A90E2;">DASHBOARD</span>
                 </h1>
-                <p style="margin: 0; font-size: 13px; color: #888; font-weight: 700;">접속 계정: {st.session_state.user_id.upper()}</p>
+                <p style="margin: 0; font-size: 13px; color: #888; font-weight: 700;">접속 계정: {st.session_state.user_id.upper()} · {st.session_state.site}센터</p>
             </div>
         </div>
     """, unsafe_allow_html=True)
 
 with col_right:
-    btn_col = st.columns([1, 1, 1, 1, 4.5])
-    if btn_col[0].button("오늘"):
+    btn_col = st.columns([1, 1, 1, 1, 1, 1.2, 4.5])
+    # 센터 선택: 음성 = 기존 업무, 용인 = 신규 RPA PC 피킹지 업무 (선택된 쪽은 파란 버튼)
+    if btn_col[0].button("음성", type="primary" if st.session_state.site == "음성" else "secondary"):
+        st.session_state.site = "음성"
+        st.rerun()
+    if btn_col[1].button("용인", type="primary" if st.session_state.site == "용인" else "secondary"):
+        st.session_state.site = "용인"
+        st.rerun()
+    if btn_col[2].button("오늘"):
         st.session_state.s_date, st.session_state.e_date = today, today
         st.rerun()
-    if btn_col[1].button("7일"):
+    if btn_col[3].button("7일"):
         st.session_state.s_date, st.session_state.e_date = today - timedelta(days=6), today
         st.rerun()
-    if btn_col[2].button("30일"):
+    if btn_col[4].button("30일"):
         st.session_state.s_date, st.session_state.e_date = today - timedelta(days=29), today
         st.rerun()
-    if btn_col[3].button("로그아웃"):
+    if btn_col[5].button("로그아웃"):
         st.session_state.logged_in = False
         st.rerun()
 
-    with btn_col[4]:
+    with btn_col[6]:
         sub_col1, sub_col2, sub_col3 = st.columns([3, 1, 1])
         picked = sub_col1.date_input("날짜", [st.session_state.s_date, st.session_state.e_date], label_visibility="collapsed", key="date_picker_input")
         if sub_col2.button("조회"):
@@ -245,6 +372,111 @@ with col_right:
 
 st.markdown("<hr>", unsafe_allow_html=True)
 
+# ⚙️ 업무 설정 — 용인 화면 맨 위 (헤더 바로 아래)
+if st.session_state.site == "용인":
+  with st.expander("⚙️ 업무 설정 (신규 RPA PC 피킹지) — 실행 시각 · 요일 · 받는 사람"):
+      try:
+          set_text = _nas_read(SET_NAME)
+      except Exception as ex:
+          set_text = None
+          st.error(f"설정 파일을 불러오지 못했습니다. ({type(ex).__name__})")
+      if set_text is None:
+          st.info("NAS에 rpa_설정.csv 가 없습니다. RPA PC에서 설정동기화_처음실행.bat 을 먼저 실행하세요.")
+      else:
+          import io as _io
+          set_df = pd.read_csv(_io.StringIO(set_text), dtype=str, keep_default_na=False)
+          for _c in SET_COLS:
+              if _c not in set_df.columns:
+                  set_df[_c] = ""
+          set_df = set_df[SET_COLS]
+
+          # RPA PC 적용 결과
+          try:
+              res_text = _nas_read(SET_RESULT)
+          except Exception:
+              res_text = None
+          if res_text:
+              res_df = pd.read_csv(_io.StringIO(res_text), dtype=str, keep_default_na=False)
+              res_map = {r["작업이름"]: r for _, r in res_df.iterrows()}
+          else:
+              res_map = {}
+
+          st.caption("고칠 수 있는 칸: 실행시각(HH:MM), 요일(매일 또는 월,수,금 처럼 쉼표로), 받는사람(; 로 구분). "
+                     "저장하면 RPA PC에 10분 안에 적용되고, 아래 '적용 상태'에서 결과를 확인할 수 있습니다. "
+                     "허용 시간대를 벗어난 시각은 출고일 계산이 달라지므로 저장되지 않습니다.")
+          view = set_df[["업무", "실행시각", "요일", "받는사람", "허용시작", "허용끝", "수정자", "수정일시"]].copy()
+          view["허용 시간대"] = view["허용시작"] + "~" + view["허용끝"]
+          view["적용 상태"] = [
+              (lambda r: f"{r['상태']} ({r['확인일시']})" + (f" — {r['내용']}" if r['상태'] == '실패' else "")
+               if r is not None else "확인 전")(res_map.get(n)) for n in set_df["작업이름"]]
+          view["다음 실행"] = [res_map[n]["다음실행"] if n in res_map else "-" for n in set_df["작업이름"]]
+          view = view[["업무", "실행시각", "요일", "받는사람", "허용 시간대", "적용 상태", "다음 실행", "수정자", "수정일시"]]
+
+          edited = st.data_editor(
+              view, key="set_editor", hide_index=True, width="stretch", num_rows="fixed",
+              disabled=["업무", "허용 시간대", "적용 상태", "다음 실행", "수정자", "수정일시"],
+              column_config={
+                  "실행시각": st.column_config.TextColumn("실행시각", width="small"),
+                  "요일": st.column_config.TextColumn("요일", width="small"),
+                  "받는사람": st.column_config.TextColumn("받는사람", width="large"),
+              })
+
+          if st.session_state.get("set_msg"):
+              st.success(st.session_state.pop("set_msg"))
+          if st.button("💾 저장", key="set_save"):
+              errors, changes, new_df = [], [], set_df.copy()
+              for i in range(len(set_df)):
+                  before = {k: set_df.iloc[i][k] for k in SET_EDIT}
+                  after_raw = {k: edited.iloc[i][k] for k in SET_EDIT}
+                  if all(str(before[k]).strip() == str(after_raw[k]).strip() for k in SET_EDIT):
+                      continue
+                  row = dict(set_df.iloc[i])
+                  row.update(after_raw)
+                  val, err = _set_check(row)
+                  if err:
+                      errors.append(f"[{row['업무']}] {err}")
+                      continue
+                  diff = [k for k in SET_EDIT if str(before[k]).strip() != val[k]]
+                  if not diff:
+                      continue
+                  stamp = now_kst().strftime("%Y-%m-%d %H:%M")
+                  for k in SET_EDIT:
+                      new_df.iat[i, SET_COLS.index(k)] = val[k]
+                  new_df.iat[i, SET_COLS.index("수정자")] = st.session_state.user_id
+                  new_df.iat[i, SET_COLS.index("수정일시")] = stamp
+                  for k in diff:
+                      changes.append([stamp, st.session_state.user_id, row["업무"], k, before[k], val[k]])
+              if errors:
+                  st.error("저장하지 않았습니다. 아래를 고쳐 주세요.\n\n" + "\n\n".join(errors))
+              elif not changes:
+                  st.info("바뀐 내용이 없습니다.")
+              else:
+                  try:
+                      if _nas_read(SET_NAME) != set_text:       # 화면을 연 뒤 다른 사람이 먼저 저장한 경우
+                          st.error("다른 사용자가 먼저 설정을 바꿨습니다. '새로고침' 후 다시 수정해 주세요.")
+                      else:
+                          _nas_write(SET_NAME, new_df.to_csv(index=False, lineterminator="\r\n"))
+                          hist_cols = ["일시", "수정자", "업무", "항목", "이전", "변경"]
+                          old_hist = _nas_read(SET_HIST)
+                          hist_df = (pd.read_csv(_io.StringIO(old_hist), dtype=str, keep_default_na=False)
+                                     if old_hist else pd.DataFrame(columns=hist_cols))
+                          hist_df = pd.concat([hist_df, pd.DataFrame(changes, columns=hist_cols)], ignore_index=True)
+                          _nas_write(SET_HIST, hist_df.to_csv(index=False, lineterminator="\r\n"))
+                          st.session_state.set_msg = f"{len(changes)}건 저장했습니다. RPA PC에 10분 안에 적용됩니다."
+                          st.rerun()
+                  except Exception as ex:
+                      st.error(f"저장 실패: {type(ex).__name__} {ex}")
+
+          try:
+              hist_text = _nas_read(SET_HIST)
+          except Exception:
+              hist_text = None
+          if hist_text:
+              st.write("##### 📝 변경 이력 (최근 20건)")
+              h = pd.read_csv(_io.StringIO(hist_text), dtype=str, keep_default_na=False)
+              st.dataframe(h.iloc[::-1].head(20), hide_index=True, width="stretch")
+  st.markdown("<hr>", unsafe_allow_html=True)
+
 title_col, dl_col = st.columns([5, 1], vertical_alignment="center")
 title_col.write(f"#### 📋 항목별 구동 현황 ({st.session_state.s_date} ~ {st.session_state.e_date})")
 
@@ -262,7 +494,7 @@ is_single_day = (st.session_state.s_date == st.session_state.e_date)
 view_day = st.session_state.s_date  # 판정 기준 날짜 = 조회한 그 날
 
 if master_df.empty:
-    st.warning("업무 마스터(업무마스터.csv)를 불러오지 못했습니다. NAS의 RPA_log 폴더에 파일이 있는지 확인하세요.")
+    st.warning(f"업무 마스터({SITE_MASTER[st.session_state.site]})를 불러오지 못했습니다. NAS의 RPA_log 폴더에 파일이 있는지 확인하세요.")
     rpa_options = []
 else:
     rpa_options = master_df.sort_values("순번")["RPA명"].tolist()
@@ -469,171 +701,3 @@ if not f_df.empty:
     fig_hr = go.Figure(data=[go.Bar(x=list(hr_list), y=total_counts, hovertext=hover_texts, hoverinfo="text", marker_color='#4A90E2')])
     fig_hr.update_layout(height=300, margin=dict(l=0, r=0, t=10, b=10), xaxis=dict(dtick=1, title="시간(Hour)"), yaxis=dict(title="실행 건수"))
     st.plotly_chart(fig_hr, width="stretch")
-
-# ─────────────────────────────────────────────────────────────
-# ⚙️ 업무 설정 (신규 RPA PC 피킹지 업무) — 2026-12-03 추가
-#   NAS RPA_log/rpa_설정.csv 의 실행시각·요일·받는사람을 고치면
-#   RPA PC의 rpa_sync.py 가 10분 안에 mail.ini·작업 스케줄러에 적용하고
-#   결과를 rpa_설정_적용.csv 로 올린다. 변경 이력은 rpa_설정_변경이력.csv
-# ─────────────────────────────────────────────────────────────
-SET_NAME, SET_RESULT, SET_HIST = "rpa_설정.csv", "rpa_설정_적용.csv", "rpa_설정_변경이력.csv"
-SET_COLS = ["업무", "작업이름", "실행파일", "메일설정", "실행시각", "요일", "받는사람",
-            "허용시작", "허용끝", "수정자", "수정일시"]
-SET_EDIT = ["실행시각", "요일", "받는사람"]
-SET_DAYS = ["월", "화", "수", "목", "금", "토", "일"]
-
-
-def _nas_file_url(name):
-    from urllib.parse import quote
-    return st.secrets["nas"]["url"].rsplit("/", 1)[0] + "/" + quote(name)
-
-
-def _nas_read(name):
-    import requests
-    cfg = st.secrets["nas"]
-    r = requests.get(_nas_file_url(name), auth=(cfg["user"], cfg["password"]), timeout=15)
-    if r.status_code == 404:
-        return None
-    r.raise_for_status()
-    return r.content.decode("utf-8-sig")
-
-
-def _nas_write(name, text):
-    import requests
-    cfg = st.secrets["nas"]
-    r = requests.put(_nas_file_url(name), data=text.encode("utf-8-sig"),
-                     auth=(cfg["user"], cfg["password"]), timeout=30)
-    r.raise_for_status()
-
-
-def _set_check(row):
-    """rpa_sync.py 와 같은 기준으로 검사. (정리된 값, 오류문구) 반환"""
-    t = str(row["실행시각"]).strip()
-    m = re.fullmatch(r"(\d{1,2}):(\d{2})", t)
-    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
-        return None, f"실행시각 형식 오류 '{t}' (예: 01:15)"
-    t = f"{int(m.group(1)):02d}:{m.group(2)}"
-    lo, hi = str(row["허용시작"]).strip(), str(row["허용끝"]).strip()
-    if not (lo <= t <= hi):
-        return None, f"실행시각 {t} 는 허용 시간대({lo}~{hi}) 밖입니다 (출고일 계산이 달라짐)"
-    d = str(row["요일"]).replace(" ", "").replace("·", ",")
-    if d in ("", "매일"):
-        d = "매일"
-    else:
-        ds = [x for x in d.split(",") if x]
-        bad = [x for x in ds if x not in SET_DAYS]
-        if bad:
-            return None, f"요일 형식 오류 {','.join(bad)} (월,화,수,목,금,토,일 또는 매일)"
-        ds = sorted(set(ds), key=SET_DAYS.index)
-        d = "매일" if len(ds) == 7 else ",".join(ds)
-    ms = [a.strip() for a in str(row["받는사람"]).replace(",", ";").split(";") if a.strip()]
-    if not ms:
-        return None, "받는사람이 비어 있습니다"
-    bad = [a for a in ms if not re.fullmatch(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", a)]
-    if bad:
-        return None, f"메일 주소 형식 오류: {', '.join(bad)}"
-    return {"실행시각": t, "요일": d, "받는사람": "; ".join(ms)}, ""
-
-
-st.markdown("---")
-with st.expander("⚙️ 업무 설정 (신규 RPA PC 피킹지) — 실행 시각 · 요일 · 받는 사람"):
-    try:
-        set_text = _nas_read(SET_NAME)
-    except Exception as ex:
-        set_text = None
-        st.error(f"설정 파일을 불러오지 못했습니다. ({type(ex).__name__})")
-    if set_text is None:
-        st.info("NAS에 rpa_설정.csv 가 없습니다. RPA PC에서 설정동기화_처음실행.bat 을 먼저 실행하세요.")
-    else:
-        import io as _io
-        set_df = pd.read_csv(_io.StringIO(set_text), dtype=str, keep_default_na=False)
-        for _c in SET_COLS:
-            if _c not in set_df.columns:
-                set_df[_c] = ""
-        set_df = set_df[SET_COLS]
-
-        # RPA PC 적용 결과
-        try:
-            res_text = _nas_read(SET_RESULT)
-        except Exception:
-            res_text = None
-        if res_text:
-            res_df = pd.read_csv(_io.StringIO(res_text), dtype=str, keep_default_na=False)
-            res_map = {r["작업이름"]: r for _, r in res_df.iterrows()}
-        else:
-            res_map = {}
-
-        st.caption("고칠 수 있는 칸: 실행시각(HH:MM), 요일(매일 또는 월,수,금 처럼 쉼표로), 받는사람(; 로 구분). "
-                   "저장하면 RPA PC에 10분 안에 적용되고, 아래 '적용 상태'에서 결과를 확인할 수 있습니다. "
-                   "허용 시간대를 벗어난 시각은 출고일 계산이 달라지므로 저장되지 않습니다.")
-        view = set_df[["업무", "실행시각", "요일", "받는사람", "허용시작", "허용끝", "수정자", "수정일시"]].copy()
-        view["허용 시간대"] = view["허용시작"] + "~" + view["허용끝"]
-        view["적용 상태"] = [
-            (lambda r: f"{r['상태']} ({r['확인일시']})" + (f" — {r['내용']}" if r['상태'] == '실패' else "")
-             if r is not None else "확인 전")(res_map.get(n)) for n in set_df["작업이름"]]
-        view["다음 실행"] = [res_map[n]["다음실행"] if n in res_map else "-" for n in set_df["작업이름"]]
-        view = view[["업무", "실행시각", "요일", "받는사람", "허용 시간대", "적용 상태", "다음 실행", "수정자", "수정일시"]]
-
-        edited = st.data_editor(
-            view, key="set_editor", hide_index=True, width="stretch", num_rows="fixed",
-            disabled=["업무", "허용 시간대", "적용 상태", "다음 실행", "수정자", "수정일시"],
-            column_config={
-                "실행시각": st.column_config.TextColumn("실행시각", width="small"),
-                "요일": st.column_config.TextColumn("요일", width="small"),
-                "받는사람": st.column_config.TextColumn("받는사람", width="large"),
-            })
-
-        if st.session_state.get("set_msg"):
-            st.success(st.session_state.pop("set_msg"))
-        if st.button("💾 저장", key="set_save"):
-            errors, changes, new_df = [], [], set_df.copy()
-            for i in range(len(set_df)):
-                before = {k: set_df.iloc[i][k] for k in SET_EDIT}
-                after_raw = {k: edited.iloc[i][k] for k in SET_EDIT}
-                if all(str(before[k]).strip() == str(after_raw[k]).strip() for k in SET_EDIT):
-                    continue
-                row = dict(set_df.iloc[i])
-                row.update(after_raw)
-                val, err = _set_check(row)
-                if err:
-                    errors.append(f"[{row['업무']}] {err}")
-                    continue
-                diff = [k for k in SET_EDIT if str(before[k]).strip() != val[k]]
-                if not diff:
-                    continue
-                stamp = now_kst().strftime("%Y-%m-%d %H:%M")
-                for k in SET_EDIT:
-                    new_df.iat[i, SET_COLS.index(k)] = val[k]
-                new_df.iat[i, SET_COLS.index("수정자")] = st.session_state.user_id
-                new_df.iat[i, SET_COLS.index("수정일시")] = stamp
-                for k in diff:
-                    changes.append([stamp, st.session_state.user_id, row["업무"], k, before[k], val[k]])
-            if errors:
-                st.error("저장하지 않았습니다. 아래를 고쳐 주세요.\n\n" + "\n\n".join(errors))
-            elif not changes:
-                st.info("바뀐 내용이 없습니다.")
-            else:
-                try:
-                    if _nas_read(SET_NAME) != set_text:       # 화면을 연 뒤 다른 사람이 먼저 저장한 경우
-                        st.error("다른 사용자가 먼저 설정을 바꿨습니다. '새로고침' 후 다시 수정해 주세요.")
-                    else:
-                        _nas_write(SET_NAME, new_df.to_csv(index=False, lineterminator="\r\n"))
-                        hist_cols = ["일시", "수정자", "업무", "항목", "이전", "변경"]
-                        old_hist = _nas_read(SET_HIST)
-                        hist_df = (pd.read_csv(_io.StringIO(old_hist), dtype=str, keep_default_na=False)
-                                   if old_hist else pd.DataFrame(columns=hist_cols))
-                        hist_df = pd.concat([hist_df, pd.DataFrame(changes, columns=hist_cols)], ignore_index=True)
-                        _nas_write(SET_HIST, hist_df.to_csv(index=False, lineterminator="\r\n"))
-                        st.session_state.set_msg = f"{len(changes)}건 저장했습니다. RPA PC에 10분 안에 적용됩니다."
-                        st.rerun()
-                except Exception as ex:
-                    st.error(f"저장 실패: {type(ex).__name__} {ex}")
-
-        try:
-            hist_text = _nas_read(SET_HIST)
-        except Exception:
-            hist_text = None
-        if hist_text:
-            st.write("##### 📝 변경 이력 (최근 20건)")
-            h = pd.read_csv(_io.StringIO(hist_text), dtype=str, keep_default_na=False)
-            st.dataframe(h.iloc[::-1].head(20), hide_index=True, width="stretch")
