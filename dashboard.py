@@ -592,7 +592,7 @@ else:
         <td>{restart_cell}</td>
         <td>{avg_cell}</td>
         <td>{err_cell}</td>
-        <td class='left-text'>{recv_cell}</td>
+        <!-- [수신인 열] 숨김 (로그·다운로드에는 그대로 있음). 다시 보이게 하려면 → <td class='left-text'>{{recv_cell}}</td> -->
         <!-- [참조인 열] 복구: 다음 줄을 살리면 됨 → <td class='left-text'>{{cc_cell}}</td> -->
         <td><b>{dept}</b></td>
     </tr>""")
@@ -611,7 +611,7 @@ else:
             <th style='width: 110px;'>재기동</th>
             <th style='width: 100px;'>평균구동시간</th>
             <th style='width: 300px;'>에러내용</th>
-            <th style='width: 160px;'>수신인</th>
+            <!-- [수신인 열] 숨김. 다시 보이게 하려면 → <th style='width: 160px;'>수신인</th> -->
             <!-- [참조인 열] 복구: 다음 줄을 살리면 됨 → <th style='width: 200px;'>참조인</th> -->
             <th style='width: 120px;'>주관부서</th>
         </tr>
