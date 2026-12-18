@@ -51,7 +51,7 @@ st.markdown(f"""
     .p-orange {{ background: #FFF6ED; color: #C4320A; }}
     .p-violet {{ background: #F4F3FF; color: #5925DC; }}
     /* 흰 카드(차트·표 묶음) */
-    div[data-testid="stVerticalBlockBorderWrapper"] {{ background: #fff; border-radius: 16px !important; border: 1px solid #EDF0F5 !important;
+    div[data-testid="stVerticalBlockBorderWrapper"], div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .sec-title) {{ background: #fff; padding: 16px 18px; border-radius: 16px !important; border: 1px solid #EDF0F5 !important;
             box-shadow: 0 1px 2px rgba(16,24,40,.04), 0 6px 18px rgba(16,24,40,.06); }}
     div[data-testid="stExpander"] details {{ background: #fff; border-radius: 14px !important; border: 1px solid #EDF0F5 !important; }}
     div[data-testid="stExpander"] summary {{ font-weight: 700; color: #1E2732; }}
@@ -97,14 +97,21 @@ def grad(c1, c2, horizontal=False):
 def echart(option, height=300, js=None):
     """ECharts(CDN)로 차트 그리기. js: {'"__자리표시__"': 'JS 함수 코드'} 로 tooltip 함수 등을 끼워 넣음"""
     opt = json.dumps(option, ensure_ascii=False)
+    if st.session_state.get("dark"):
+        for a, b in (("#F2F4F7", "#273044"), ("#D0D5DD", "#344054"), ("#1E2732", "#F2F4F7"),
+                     ("#475467", "#D0D5DD"), ('"borderColor": "#fff"', '"borderColor": "#171E2E"')):
+            opt = opt.replace(a, b)
     for k, v in (js or {}).items():
         opt = opt.replace(k, v)
+    theme = "'dark'" if st.session_state.get("dark") else "null"
     components.html(f"""
+<style>html,body{{background:transparent;margin:0}}</style>
 <div id="c" style="width:100%;height:{height}px"></div>
 <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
 <script>
-var ch = echarts.init(document.getElementById('c'), null, {{renderer: 'canvas'}});
-ch.setOption({opt});
+var ch = echarts.init(document.getElementById('c'), {theme}, {{renderer: 'canvas'}});
+var o = {opt}; o.backgroundColor = 'transparent';
+ch.setOption(o);
 window.addEventListener('resize', function() {{ ch.resize(); }});
 </script>""", height=height + 6)
 
@@ -170,6 +177,41 @@ def login():
 if not st.session_state.logged_in:
     login()
     st.stop()
+
+# ─── 다크 모드 (헤더의 🌙/☀️ 버튼, 접속 중에만 유지) ───
+if "dark" not in st.session_state:
+    st.session_state.dark = False
+DARK = st.session_state.dark
+if DARK:
+    st.markdown("""<style>
+    .stApp, header[data-testid="stHeader"] { background: #0F1421 !important; }
+    .stApp, .stApp p, .stApp label, [data-testid="stMarkdownContainer"] p, [data-testid="stCaptionContainer"] { color: #D0D5DD; }
+    .hdr-title { color: #F2F4F7 !important; }
+    .kpi, div[data-testid="stVerticalBlockBorderWrapper"], div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .sec-title), div[data-testid="stExpander"] details, div[data-testid="stExpanderDetails"] {
+        background: #171E2E !important; border-color: #262F42 !important; box-shadow: 0 6px 18px rgba(0,0,0,.35) !important; }
+    div[data-testid="stExpander"] summary, div[data-testid="stExpander"] summary p { color: #F2F4F7 !important; }
+    .kpi .t, .kpi .v, .sec-title, .left-text { color: #F2F4F7 !important; }
+    .kpi .v small { color: #B0B8C8 !important; }
+    .kpi .ic { background: rgba(255,255,255,.07) !important; }
+    .p-blue { background: rgba(91,141,239,.18); color: #A9C1FF; }
+    .p-red { background: rgba(240,68,56,.18); color: #FF9C94; }
+    .p-green { background: rgba(18,183,106,.18); color: #6CE9A6; }
+    .p-gray { background: rgba(255,255,255,.08); color: #C0C6D2; }
+    .p-orange { background: rgba(247,144,9,.18); color: #FDB022; }
+    .p-violet { background: rgba(124,92,250,.20); color: #C3B5FD; }
+    .agg-table th { background: #1C2436 !important; color: #98A2B3 !important; border-color: #262F42 !important; }
+    .agg-table td { color: #D0D5DD !important; border-bottom-color: #232B3C !important; }
+    .agg-table tbody tr:hover td { background: #1E2638 !important; }
+    .seq { background: #232B3C !important; color: #B0B8C8 !important; }
+    .error-red { color: #FF8A8A !important; }
+    .stButton button, .stDownloadButton button { background: #1C2436 !important; color: #E4E7EC !important; border-color: #344054 !important; }
+    .stButton button[kind="primary"] { background: #4A6CF7 !important; border-color: #4A6CF7 !important; }
+    [data-baseweb="input"], [data-baseweb="base-input"], [data-baseweb="select"] > div { background: #1C2436 !important; border-color: #344054 !important; }
+    [data-baseweb="input"] input, [data-baseweb="base-input"] input, [data-baseweb="select"] * { color: #E4E7EC !important; -webkit-text-fill-color: #E4E7EC !important; }
+    hr { border-color: #262F42 !important; }
+    .agg-table tr { border-color: #232B3C !important; }
+    [data-testid="stDateInput"] div, [data-testid="stDateInput"] input { background: #1C2436 !important; color: #E4E7EC !important; -webkit-text-fill-color: #E4E7EC !important; border-color: #344054 !important; }
+    </style>""", unsafe_allow_html=True)
 
 @st.cache_data(ttl=60)
 def load_rpa_log_from_nas(start_date, end_date):
@@ -418,7 +460,7 @@ with col_left:
             <img src="data:image/png;base64,{logo_base64}" width="200">
             <div style="background-color: #4A90E2; width: 4px; height: 38px; border-radius: 2px;"></div>
             <div>
-                <h1 style="margin: 0; font-size: 38px; font-weight: 900; color: #1E2732; line-height:1;">
+                <h1 class="hdr-title" style="margin: 0; font-size: 38px; font-weight: 900; color: #1E2732; line-height:1;">
                     RPA <span style="color: #4A90E2;">DASHBOARD</span>
                 </h1>
                 <p style="margin: 0; font-size: 13px; color: #888; font-weight: 700;">접속 계정: {st.session_state.user_id.upper()} · {st.session_state.site}센터</p>
@@ -428,7 +470,7 @@ with col_left:
 
 with col_right:
     is_all = st.session_state.role == "전체"
-    btn_col = st.columns(([1, 1] if is_all else []) + [1, 1, 1, 1.2, 4.5])
+    btn_col = st.columns(([1, 1] if is_all else []) + [1, 1, 1, 0.8, 1.2, 4.5])
     k = 0
     if is_all:
         # 센터 선택(전체 권한만): 음성 = 기존 업무, 용인 = 신규 RPA PC 피킹지 업무 (선택된 쪽은 파란 버튼)
@@ -448,12 +490,15 @@ with col_right:
     if btn_col[k + 2].button("30일"):
         st.session_state.s_date, st.session_state.e_date = today - timedelta(days=29), today
         st.rerun()
-    if btn_col[k + 3].button("로그아웃"):
+    if btn_col[k + 3].button("☀️" if st.session_state.dark else "🌙", help="라이트/다크 화면 전환"):
+        st.session_state.dark = not st.session_state.dark
+        st.rerun()
+    if btn_col[k + 4].button("로그아웃"):
         st.session_state.logged_in = False
         st.session_state.pop("site", None)
         st.rerun()
 
-    with btn_col[k + 4]:
+    with btn_col[k + 5]:
         sub_col1, sub_col2, sub_col3 = st.columns([3, 1, 1])
         picked = sub_col1.date_input("날짜", [st.session_state.s_date, st.session_state.e_date], label_visibility="collapsed", key="date_picker_input")
         if sub_col2.button("조회"):
@@ -612,8 +657,8 @@ if st.session_state.site == "용인":
   st.markdown("<hr>", unsafe_allow_html=True)
 
 table_box = st.container(border=True)
-title_col, dl_col = table_box.columns([5, 1], vertical_alignment="center")
-title_col.markdown(f"<div class='sec-title'>항목별 구동 현황</div><div class='sec-sub'>{st.session_state.s_date} ~ {st.session_state.e_date}</div>", unsafe_allow_html=True)
+table_box.markdown(f"<div class='sec-title'>항목별 구동 현황</div><div class='sec-sub'>{st.session_state.s_date} ~ {st.session_state.e_date}</div>", unsafe_allow_html=True)
+_, dl_col = table_box.columns([6, 1])
 
 if not f_df.empty:
     log_df = f_df.copy()
