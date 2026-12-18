@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, date
 from zoneinfo import ZoneInfo
 import base64
 import re
+import json
+import streamlit.components.v1 as components
 
 def now_kst():
     return datetime.now(ZoneInfo("Asia/Seoul")).replace(tzinfo=None)
@@ -22,22 +24,100 @@ logo_base64 = get_base64_image("logo.png")
 
 st.markdown(f"""
     <style>
+    .stApp {{ background: #F5F7FB; }}
     div[data-testid="stAppViewBlockContainer"] {{
         max-width: 1500px !important;
         margin: 0 auto !important;
         padding-top: 1.5rem !important;
     }}
-    [data-testid="stMetricValue"] {{ font-size: 26px !important; font-weight: 800 !important; line-height: 1.2 !important; color: #1E2732; }}
-    [data-testid="stMetricLabel"] {{ font-size: 14px !important; margin-bottom: 2px !important; color: #555; }}
     .header-wrapper {{ display: flex; align-items: center; gap: 20px; }}
-    hr {{ margin: 15px 0 !important; opacity: 0.5; }}
-    .agg-table {{ width: 100%; border-collapse: collapse; margin-bottom: 20px; table-layout: fixed; }}
-    .agg-table th, .agg-table td {{ text-align: center !important; border: 1px solid #dee2e6; padding: 10px !important; font-size: 14px !important; }}
-    .agg-table th {{ background-color: #f8f9fa; font-weight: bold; color: #444; }}
-    .left-text {{ text-align: left !important; padding-left: 15px !important; }}
-    .error-red {{ color: #d32f2f; font-weight: 600; text-align: left !important; font-size: 14px; }}
+    hr {{ margin: 15px 0 !important; opacity: 0.35; }}
+    /* KPI 카드 */
+    .kpi-grid {{ display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; margin: 6px 0 20px; }}
+    .kpi {{ background: #fff; border-radius: 16px; padding: 18px 20px 16px; position: relative; overflow: hidden;
+            border: 1px solid #EDF0F5; box-shadow: 0 1px 2px rgba(16,24,40,.04), 0 6px 18px rgba(16,24,40,.06); }}
+    .kpi::before {{ content: ""; position: absolute; top: 0; left: 0; right: 0; height: 4px; background: var(--g); }}
+    .kpi .t {{ font-size: 14px; font-weight: 700; color: #1E2732; }}
+    .kpi .s {{ font-size: 12px; color: #8A94A6; margin-top: 2px; }}
+    .kpi .ic {{ position: absolute; top: 16px; right: 16px; width: 36px; height: 36px; border-radius: 10px;
+               display: flex; align-items: center; justify-content: center; background: var(--ib); color: var(--ic); }}
+    .kpi .v {{ font-size: 34px; font-weight: 800; color: #1E2732; margin: 12px 0 10px; letter-spacing: -1px; line-height: 1.1; }}
+    .kpi .v small {{ font-size: 15px; font-weight: 600; margin-left: 3px; color: #475467; letter-spacing: 0; }}
+    .pill {{ display: inline-block; font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 999px; margin: 0 4px 2px 0; white-space: nowrap; }}
+    .p-blue {{ background: #EEF4FF; color: #3559E0; }}
+    .p-red {{ background: #FFF1F3; color: #E11D48; }}
+    .p-green {{ background: #ECFDF3; color: #067647; }}
+    .p-gray {{ background: #F2F4F7; color: #475467; }}
+    .p-orange {{ background: #FFF6ED; color: #C4320A; }}
+    .p-violet {{ background: #F4F3FF; color: #5925DC; }}
+    /* 흰 카드(차트·표 묶음) */
+    div[data-testid="stVerticalBlockBorderWrapper"] {{ background: #fff; border-radius: 16px !important; border: 1px solid #EDF0F5 !important;
+            box-shadow: 0 1px 2px rgba(16,24,40,.04), 0 6px 18px rgba(16,24,40,.06); }}
+    div[data-testid="stExpander"] details {{ background: #fff; border-radius: 14px !important; border: 1px solid #EDF0F5 !important; }}
+    div[data-testid="stExpander"] summary {{ font-weight: 700; color: #1E2732; }}
+    .sec-title {{ font-size: 16px; font-weight: 800; color: #1E2732; margin: 2px 0 2px; }}
+    .sec-sub {{ font-size: 12px; color: #8A94A6; margin-bottom: 6px; }}
+    /* 표 */
+    .agg-table {{ width: 100%; border-collapse: separate; border-spacing: 0; margin-bottom: 6px; table-layout: fixed; }}
+    .agg-table th, .agg-table td {{ text-align: center !important; padding: 11px 8px !important; font-size: 14px !important; border-bottom: 1px solid #EEF1F6; border-left: 0 !important; border-right: 0 !important; border-top: 0; }}
+    .agg-table th {{ background-color: #F8FAFC; font-weight: 700; color: #667085; font-size: 13px !important; border-top: 1px solid #EEF1F6; }}
+    .agg-table th:first-child {{ border-top-left-radius: 10px; }}
+    .agg-table th:last-child {{ border-top-right-radius: 10px; }}
+    .agg-table tbody tr:hover td {{ background: #F9FAFB; }}
+    .agg-table td {{ color: #344054; }}
+    .left-text {{ text-align: left !important; padding-left: 15px !important; font-weight: 600; color: #1E2732; }}
+    .error-red {{ color: #d32f2f; font-weight: 600; text-align: left !important; font-size: 13px; }}
+    .seq {{ display: inline-flex; width: 26px; height: 26px; border-radius: 8px; background: #F2F4F7; color: #475467;
+            align-items: center; justify-content: center; font-size: 12px; font-weight: 700; }}
     </style>
     """, unsafe_allow_html=True)
+
+# ─── 화면 꾸미기 도구 (카드 아이콘·그라데이션 차트) ───
+_ICONS = {
+    "list": '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>',
+    "ok": '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/></svg>',
+    "err": '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 16H3z"/><path d="M12 10v4M12 17h.01"/></svg>',
+    "pct": '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 5L5 19"/><circle cx="7" cy="7" r="2"/><circle cx="17" cy="17" r="2"/></svg>',
+    "clock": '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+}
+
+
+def kpi_card(title, sub, value, unit, icon, grad, icon_bg, icon_color, pills_html):
+    return (f"<div class='kpi' style='--g:{grad};--ib:{icon_bg};--ic:{icon_color}'>"
+            f"<div class='ic'>{_ICONS[icon]}</div><div class='t'>{title}</div><div class='s'>{sub}</div>"
+            f"<div class='v'>{value}<small>{unit}</small></div><div>{pills_html}</div></div>")
+
+
+def grad(c1, c2, horizontal=False):
+    """ECharts 그라데이션 색 (위→아래 또는 왼→오른)"""
+    return {"type": "linear", "x": 0, "y": 0, "x2": 1 if horizontal else 0, "y2": 0 if horizontal else 1,
+            "colorStops": [{"offset": 0, "color": c1}, {"offset": 1, "color": c2}]}
+
+
+def echart(option, height=300, js=None):
+    """ECharts(CDN)로 차트 그리기. js: {'"__자리표시__"': 'JS 함수 코드'} 로 tooltip 함수 등을 끼워 넣음"""
+    opt = json.dumps(option, ensure_ascii=False)
+    for k, v in (js or {}).items():
+        opt = opt.replace(k, v)
+    components.html(f"""
+<div id="c" style="width:100%;height:{height}px"></div>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<script>
+var ch = echarts.init(document.getElementById('c'), null, {{renderer: 'canvas'}});
+ch.setOption({opt});
+window.addEventListener('resize', function() {{ ch.resize(); }});
+</script>""", height=height + 6)
+
+
+def _pill_delta(diff, unit="건", good_when_up=True, fmt="{:+d}"):
+    if diff is None:
+        return "<span class='pill p-gray'>이전 기간 없음</span>"
+    if diff == 0:
+        return "<span class='pill p-gray'>이전 기간 대비 0" + unit + "</span>"
+    up = diff > 0
+    cls = "p-blue" if (up == good_when_up) else "p-red"
+    arrow = "▲" if up else "▼"
+    return f"<span class='pill {cls}'>{arrow} 이전 기간 대비 {fmt.format(diff)}{unit}</span>"
 
 if 'logged_in' not in st.session_state:
     st.session_state.logged_in = False
@@ -307,6 +387,7 @@ if st.session_state.site == "음성":
         except Exception:
             _yg_names = set()
     f_df = f_df[~f_df["RPA명"].isin(_yg_names)].copy()
+    _site_filter = lambda d: d[~d["RPA명"].isin(_yg_names)].copy()
 elif st.session_state.site == "용인":
     try:
         yg_set = load_yongin_settings()
@@ -318,6 +399,8 @@ elif st.session_state.site == "용인":
             "실행주기": yg_set["요일"].map(_cycle_from_days), "실행시간": yg_set["실행시각"]})
     # 용인 화면은 용인 업무 로그만
     f_df = f_df[f_df["RPA명"].isin(master_df["RPA명"])].copy()
+    _yg_keep = set(master_df["RPA명"])
+    _site_filter = lambda d: d[d["RPA명"].isin(_yg_keep)].copy()
     # 실행시간은 업무 설정(대시보드에서 바꾼 값)을 우선 표시
     if not yg_set.empty and "RPA명" in master_df.columns:
         _t = dict(zip(yg_set["업무"], yg_set["실행시각"]))
@@ -381,14 +464,47 @@ with col_right:
             st.cache_data.clear()
             st.rerun()
 
-    total_succ = len(f_df[f_df['상태'] == '성공'])
-    total_fail = len(f_df[f_df['상태'] == '오류'])
-    m_col = st.columns([1, 1, 1])
-    m_col[0].metric("실행 업무", f"{f_df['RPA명'].nunique()}개")
-    m_col[1].metric("총 성공 건수", f"{total_succ}건")
-    m_col[2].metric("총 실패 건수", f"{total_fail}건")
 
-st.markdown("<hr>", unsafe_allow_html=True)
+# ─── KPI 카드 (조회 기간 vs 바로 앞 같은 길이 기간) ───
+_days = (st.session_state.e_date - st.session_state.s_date).days + 1
+_ps, _pe = st.session_state.s_date - timedelta(days=_days), st.session_state.s_date - timedelta(days=1)
+try:
+    prev_df = _site_filter(load_rpa_log_from_nas(_ps, _pe))
+except Exception:
+    prev_df = None
+
+
+def _stats(d):
+    if d is None or d.empty:
+        return None
+    s_ = int((d['상태'] == '성공').sum()); f_ = int((d['상태'] == '오류').sum())
+    return {"jobs": d['RPA명'].nunique(), "succ": s_, "fail": f_,
+            "rate": (s_ / (s_ + f_) * 100) if (s_ + f_) else 0.0,
+            "avg": float(d['구동시간'].mean()) if len(d) else 0.0}
+
+
+cur, prv = _stats(f_df) or {"jobs": 0, "succ": 0, "fail": 0, "rate": 0.0, "avg": 0.0}, _stats(prev_df)
+total_succ, total_fail = cur["succ"], cur["fail"]
+_period = "오늘" if _days == 1 and st.session_state.e_date == today else f"{_days}일"
+_mcount = len(master_df) if not master_df.empty else 0
+cards = [
+    kpi_card("실행 업무", f"업무 {_mcount}개 중 실행", cur["jobs"], "개", "list",
+             "linear-gradient(90deg,#5B8DEF,#7C5CFA)", "#EEF4FF", "#3559E0",
+             f"<span class='pill p-violet'>{st.session_state.site}센터</span>"),
+    kpi_card("성공", f"{_period} 성공 건수", total_succ, "건", "ok",
+             "linear-gradient(90deg,#2BD9A6,#12B76A)", "#ECFDF3", "#067647",
+             _pill_delta(None if prv is None else total_succ - prv["succ"])),
+    kpi_card("실패", f"{_period} 실패 건수", total_fail, "건", "err",
+             "linear-gradient(90deg,#FF8A8A,#F04438)", "#FFF1F3", "#E11D48",
+             _pill_delta(None if prv is None else total_fail - prv["fail"], good_when_up=False)),
+    kpi_card("성공률", "성공 ÷ (성공+실패)", f"{cur['rate']:.1f}", "%", "pct",
+             "linear-gradient(90deg,#A78BFA,#6D5DF6)", "#F4F3FF", "#5925DC",
+             _pill_delta(None if prv is None else round(cur["rate"] - prv["rate"], 1), unit="%p", fmt="{:+.1f}")),
+    kpi_card("평균 구동시간", "실행 1건당", f"{cur['avg']:.0f}", "초", "clock",
+             "linear-gradient(90deg,#FDB022,#F79009)", "#FFFAEB", "#B54708",
+             _pill_delta(None if prv is None else int(round(cur["avg"] - prv["avg"])), unit="초", good_when_up=False)),
+]
+st.markdown("<div class='kpi-grid'>" + "".join(cards) + "</div>", unsafe_allow_html=True)
 
 # ⚙️ 업무 설정 — 용인 화면 맨 위 (헤더 바로 아래)
 if st.session_state.site == "용인":
@@ -495,8 +611,9 @@ if st.session_state.site == "용인":
               st.dataframe(h.iloc[::-1].head(20), hide_index=True, width="stretch")
   st.markdown("<hr>", unsafe_allow_html=True)
 
-title_col, dl_col = st.columns([5, 1], vertical_alignment="center")
-title_col.write(f"#### 📋 항목별 구동 현황 ({st.session_state.s_date} ~ {st.session_state.e_date})")
+table_box = st.container(border=True)
+title_col, dl_col = table_box.columns([5, 1], vertical_alignment="center")
+title_col.markdown(f"<div class='sec-title'>항목별 구동 현황</div><div class='sec-sub'>{st.session_state.s_date} ~ {st.session_state.e_date}</div>", unsafe_allow_html=True)
 
 if not f_df.empty:
     log_df = f_df.copy()
@@ -537,9 +654,9 @@ else:
         # 재기동 전용 열 표시 (단일일: 재기동 시각들 / 기간: 재기동 횟수 / 없으면 "-")
         if is_single_day and len(_restart) > 0:
             _times = sorted(_restart['재기동'].astype(str).str.strip().tolist())
-            restart_cell = "<span style='color:#2457C5; font-weight:bold;'>↻ " + ", ".join(_times) + "</span>"
+            restart_cell = "<span class='pill p-blue'>↻ " + ", ".join(_times) + "</span>"
         elif (not is_single_day) and len(_restart) > 0:
-            restart_cell = f"<span style='color:#2457C5; font-weight:bold;'>↻ {len(_restart)}회</span>"
+            restart_cell = f"<span class='pill p-blue'>↻ {len(_restart)}회</span>"
         else:
             restart_cell = "-"
         succ_count = len(logs[logs["상태"] == "성공"])
@@ -549,22 +666,22 @@ else:
 
         if is_single_day:
             if not is_run_day(cycle, view_day):
-                status_html = "<span style='color:#888;'>구동일 아님</span>"
+                status_html = "<span class='pill p-gray'>구동일 아님</span>"
                 err_cell = "-"
             elif len(logs) == 0:
-                status_html = "<span style='color:#e67e22; font-weight:bold;'>로그 없음</span>"
+                status_html = "<span class='pill p-orange'>로그 없음</span>"
                 err_cell = "-"
             else:
-                status_html = (f"<span style='color:#28a745; font-weight:bold;'>성공({succ_count})</span>, "
-                               f"<span style='color:#dc3545; font-weight:bold;'>실패({fail_count})</span>")
+                status_html = (f"<span class='pill p-green'>성공 {succ_count}</span>"
+                               + (f"<span class='pill p-red'>실패 {fail_count}</span>" if fail_count else ""))
                 err_cell = f"<div class='error-red'>{err_txt}</div>" if fail_count > 0 else "-"
         else:
             if len(logs) == 0:
-                status_html = "<span style='color:#888;'>-</span>"
+                status_html = "<span style='color:#98A2B3;'>-</span>"
                 err_cell = "-"
             else:
-                status_html = (f"<span style='color:#28a745; font-weight:bold;'>성공({succ_count})</span>, "
-                               f"<span style='color:#dc3545; font-weight:bold;'>실패({fail_count})</span>")
+                status_html = (f"<span class='pill p-green'>성공 {succ_count}</span>"
+                               + (f"<span class='pill p-red'>실패 {fail_count}</span>" if fail_count else ""))
                 err_cell = f"<div class='error-red'>{err_txt}</div>" if fail_count > 0 else "-"
 
         avg_time = int(logs["구동시간"].mean()) if len(logs) > 0 else 0
@@ -583,7 +700,7 @@ else:
                 cc_cell = str(_last.get('참조인', '')).replace('/', ', ') or "-"
 
         rows_html.append(f"""<tr>
-        <td>{seq}</td>
+        <td><span class='seq'>{seq}</span></td>
         <td><div class='left-text'>{name}</div></td>
         <td>{cycle}</td>
         <td>{run_sched}</td>
@@ -594,7 +711,7 @@ else:
         <td>{err_cell}</td>
         <!-- [수신인 열] 숨김 (로그·다운로드에는 그대로 있음). 다시 보이게 하려면 → <td class='left-text'>{{recv_cell}}</td> -->
         <!-- [참조인 열] 복구: 다음 줄을 살리면 됨 → <td class='left-text'>{{cc_cell}}</td> -->
-        <td><b>{dept}</b></td>
+        <td><span class='pill p-gray'>{dept}</span></td>
     </tr>""")
 
     status_col_title = "상태" if is_single_day else "상태 (기간 합산)"
@@ -602,25 +719,25 @@ else:
 <table class='agg-table'>
     <thead>
         <tr>
-            <th style='width: 50px;'>순번</th>
-            <th style='width: 340px;'>RPA명</th>
-            <th style='width: 150px;'>실행주기</th>
-            <th style='width: 80px;'>실행시간</th>
-            <th style='width: 80px;'>수행시간</th>
-            <th style='width: 150px;'>{status_col_title}</th>
-            <th style='width: 110px;'>재기동</th>
-            <th style='width: 100px;'>평균구동시간</th>
-            <th style='width: 300px;'>에러내용</th>
+            <th style='width: 4%;'>순번</th>
+            <th style='width: 20%;'>RPA명</th>
+            <th style='width: 10%;'>실행주기</th>
+            <th style='width: 6%;'>실행시간</th>
+            <th style='width: 6%;'>수행시간</th>
+            <th style='width: 12%;'>{status_col_title}</th>
+            <th style='width: 7%;'>재기동</th>
+            <th style='width: 8%;'>평균구동시간</th>
+            <th style='width: 17%;'>에러내용</th>
             <!-- [수신인 열] 숨김. 다시 보이게 하려면 → <th style='width: 160px;'>수신인</th> -->
             <!-- [참조인 열] 복구: 다음 줄을 살리면 됨 → <th style='width: 200px;'>참조인</th> -->
-            <th style='width: 120px;'>주관부서</th>
+            <th style='width: 10%;'>주관부서</th>
         </tr>
     </thead>
     <tbody>
 """
     table_html += "".join(rows_html)
     table_html += "</tbody></table>"
-    st.write(table_html, unsafe_allow_html=True)
+    table_box.write(table_html, unsafe_allow_html=True)
 
 if rpa_options:
     # 상세 내역
@@ -642,13 +759,20 @@ if rpa_options:
             d_trend = detail.groupby('날짜_표시').apply(
                 lambda x: pd.Series({'성공': len(x[x['상태'] == '성공']), '실패': len(x[x['상태'] == '오류'])}),
                 include_groups=False).reset_index()
-            fig_detail = go.Figure()
-            fig_detail.add_trace(go.Scatter(x=d_trend['날짜_표시'], y=d_trend['성공'], name='성공', mode='lines+markers', line=dict(color='#28a745')))
-            fig_detail.add_trace(go.Scatter(x=d_trend['날짜_표시'], y=d_trend['실패'], name='실패', mode='lines+markers', line=dict(color='#dc3545')))
-            fig_detail.update_layout(height=250, margin=dict(l=0, r=0, t=10, b=10), hovermode="x unified",
-                                     legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
-                                     yaxis=dict(dtick=1))
-            st.plotly_chart(fig_detail, width="stretch")
+            echart({
+                "grid": {"left": 30, "right": 16, "top": 30, "bottom": 24},
+                "tooltip": {"trigger": "axis"},
+                "legend": {"left": 0, "top": 0, "data": ["성공", "실패"]},
+                "xAxis": {"type": "category", "data": d_trend['날짜_표시'].tolist(), "axisLine": {"lineStyle": {"color": "#D0D5DD"}}},
+                "yAxis": {"type": "value", "minInterval": 1, "splitLine": {"lineStyle": {"color": "#F2F4F7"}}},
+                "series": [
+                    {"name": "성공", "type": "line", "smooth": True, "symbolSize": 7, "data": d_trend['성공'].tolist(),
+                     "lineStyle": {"width": 3, "color": "#12B76A"}, "itemStyle": {"color": "#12B76A"},
+                     "areaStyle": {"color": grad("rgba(18,183,106,0.30)", "rgba(18,183,106,0.02)")}},
+                    {"name": "실패", "type": "line", "smooth": True, "symbolSize": 7, "data": d_trend['실패'].tolist(),
+                     "lineStyle": {"width": 3, "color": "#F04438"}, "itemStyle": {"color": "#F04438"},
+                     "areaStyle": {"color": grad("rgba(240,68,56,0.25)", "rgba(240,68,56,0.02)")}},
+                ]}, height=250)
 
         detail_html = """
 <table class='agg-table'>
@@ -665,10 +789,10 @@ if rpa_options:
 """
         for _, r in detail.iterrows():
             if r['상태'] == '성공':
-                stat_html = "<span style='color:#28a745; font-weight:bold;'>성공</span>"
+                stat_html = "<span class='pill p-green'>성공</span>"
                 err_html = "-"
             else:
-                stat_html = "<span style='color:#dc3545; font-weight:bold;'>실패</span>"
+                stat_html = "<span class='pill p-red'>실패</span>"
                 err_html = f"<span class='error-red'>{r['에러내용']}</span>"
             detail_html += f"""<tr>
         <td>{r['날짜']}</td>
@@ -680,42 +804,65 @@ if rpa_options:
         detail_html += "</tbody></table>"
         st.write(detail_html, unsafe_allow_html=True)
 
-c1, c2 = st.columns([1.5, 1])
-with c1:
-    st.write("#### 📊 날짜별 실행 및 오류 추세")
+c1, c2 = st.columns([1.6, 1])
+with c1.container(border=True):
+    st.markdown("<div class='sec-title'>날짜별 실행 및 오류 추세</div><div class='sec-sub'>성공 / 실패 건수</div>", unsafe_allow_html=True)
     if not f_df.empty:
         trend = f_df.groupby('날짜_표시').apply(lambda x: pd.Series({'실행': len(x[x['상태']=='성공']), '오류': len(x[x['상태']=='오류'])}), include_groups=False).reset_index()
-        fig_mix = go.Figure()
-        fig_mix.add_trace(go.Bar(x=trend['날짜_표시'], y=trend['실행'], name='성공(실행)', marker_color='#4A90E2', width=0.3))
-        fig_mix.add_trace(go.Scatter(x=trend['날짜_표시'], y=trend['오류'], name='오류건수', mode='lines+markers', line=dict(color='#D0021B')))
-        fig_mix.update_layout(height=320, margin=dict(l=0, r=0, t=10, b=10), hovermode="x unified", legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0))
-        st.plotly_chart(fig_mix, width="stretch")
+        echart({
+            "grid": {"left": 36, "right": 16, "top": 36, "bottom": 28},
+            "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
+            "legend": {"left": 0, "top": 0, "itemWidth": 12, "itemHeight": 12, "data": ["성공", "실패"]},
+            "xAxis": {"type": "category", "data": trend['날짜_표시'].tolist(),
+                      "axisLine": {"lineStyle": {"color": "#D0D5DD"}}, "axisTick": {"show": False}, "axisLabel": {"color": "#667085"}},
+            "yAxis": {"type": "value", "minInterval": 1, "splitLine": {"lineStyle": {"color": "#F2F4F7"}}, "axisLabel": {"color": "#98A2B3"}},
+            "series": [
+                {"name": "성공", "type": "bar", "stack": "a", "barMaxWidth": 46, "data": trend['실행'].tolist(),
+                 "itemStyle": {"color": grad("#6E9BFF", "#6A4DF4")}},
+                {"name": "실패", "type": "bar", "stack": "a", "barMaxWidth": 46, "data": trend['오류'].tolist(),
+                 "itemStyle": {"color": grad("#FF9AA2", "#F04438"), "borderRadius": [8, 8, 0, 0]},
+                 "label": {"show": True, "position": "top", "color": "#475467", "fontWeight": "bold", "formatter": "__TOTAL__"}},
+            ]}, height=300,
+            js={'"__TOTAL__"': "function(p){var t=%s;return t[p.dataIndex];}" % json.dumps(
+                [int(a + b) for a, b in zip(trend['실행'], trend['오류'])])})
 
-with c2:
-    st.write("#### 🍩 상태 비중(전체 수행횟수(성공+오류))")
+with c2.container(border=True):
+    st.markdown("<div class='sec-title'>상태 비중</div><div class='sec-sub'>전체 수행횟수 (성공+실패)</div>", unsafe_allow_html=True)
     if not f_df.empty:
-        status_cnt = f_df['상태'].value_counts()
-        fig_pie = go.Figure(data=[go.Pie(labels=status_cnt.index, values=status_cnt.values, hole=0.6, marker=dict(colors=['#28a745', '#dc3545']))])
-        fig_pie.update_layout(height=320, margin=dict(t=30, b=0, l=0, r=0), showlegend=False, annotations=[dict(text=f"<b>{len(f_df)}</b>", x=0.5, y=0.5, font=dict(size=30), showarrow=False)])
-        st.plotly_chart(fig_pie, width="stretch")
+        _s = int((f_df['상태'] == '성공').sum()); _f = int((f_df['상태'] == '오류').sum())
+        echart({
+            "tooltip": {"trigger": "item", "formatter": "{b}: {c}건 ({d}%)"},
+            "legend": {"bottom": 0, "itemWidth": 12, "itemHeight": 12},
+            "graphic": [{"type": "text", "left": "center", "top": "38%",
+                         "style": {"text": f"{_s + _f}", "fontSize": 30, "fontWeight": "bold", "fill": "#1E2732", "textAlign": "center"}},
+                        {"type": "text", "left": "center", "top": "52%",
+                         "style": {"text": f"성공률 {(_s / (_s + _f) * 100) if (_s + _f) else 0:.1f}%", "fontSize": 13, "fill": "#667085", "textAlign": "center"}}],
+            "series": [{"type": "pie", "radius": ["58%", "80%"], "center": ["50%", "47%"], "avoidLabelOverlap": True,
+                        "label": {"show": False}, "itemStyle": {"borderColor": "#fff", "borderWidth": 3, "borderRadius": 8},
+                        "data": [{"name": "성공", "value": _s, "itemStyle": {"color": grad("#2BD9A6", "#12B76A")}},
+                                 {"name": "실패", "value": _f, "itemStyle": {"color": grad("#FF9AA2", "#F04438")}}]}]
+        }, height=300)
 
-st.markdown("---")
-st.write("#### ⏰ 시간대별 실행 현황 ")
-
-if not f_df.empty:
-    hr_detail = f_df.groupby(['hour', 'RPA명']).size().reset_index(name='count')
-
-    def get_hover_text(hour, df):
-        sub = df[df['hour'] == hour]
-        if sub.empty: return f"<b>{hour}시</b><br>실행 내역 없음"
-        lines = [f"• {row['RPA명']}: {row['count']}건" for _, row in sub.iterrows()]
-        total = sub['count'].sum()
-        return f"<b>{hour}시 (총 {total}건)</b><br>" + "<br>".join(lines)
-
-    hr_list = range(24)
-    hover_texts = [get_hover_text(h, hr_detail) for h in hr_list]
-    total_counts = [hr_detail[hr_detail['hour'] == h]['count'].sum() if h in hr_detail['hour'].values else 0 for h in hr_list]
-
-    fig_hr = go.Figure(data=[go.Bar(x=list(hr_list), y=total_counts, hovertext=hover_texts, hoverinfo="text", marker_color='#4A90E2')])
-    fig_hr.update_layout(height=300, margin=dict(l=0, r=0, t=10, b=10), xaxis=dict(dtick=1, title="시간(Hour)"), yaxis=dict(title="실행 건수"))
-    st.plotly_chart(fig_hr, width="stretch")
+with st.container(border=True):
+    st.markdown("<div class='sec-title'>시간대별 실행 현황</div><div class='sec-sub'>막대에 마우스를 올리면 그 시간에 실행된 업무가 보입니다</div>", unsafe_allow_html=True)
+    if not f_df.empty:
+        hr_detail = f_df.groupby(['hour', 'RPA명']).size().reset_index(name='count')
+        hr_list = list(range(24))
+        total_counts = [int(hr_detail[hr_detail['hour'] == h]['count'].sum()) for h in hr_list]
+        tips = []
+        for h in hr_list:
+            sub = hr_detail[hr_detail['hour'] == h]
+            if sub.empty:
+                tips.append(f"<b>{h}시</b><br>실행 내역 없음")
+            else:
+                tips.append(f"<b>{h}시 (총 {int(sub['count'].sum())}건)</b><br>" +
+                            "<br>".join(f"• {r['RPA명']}: {r['count']}건" for _, r in sub.iterrows()))
+        echart({
+            "grid": {"left": 36, "right": 16, "top": 16, "bottom": 30},
+            "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}, "formatter": "__TIP__"},
+            "xAxis": {"type": "category", "data": [f"{h}시" for h in hr_list], "axisTick": {"show": False},
+                      "axisLine": {"lineStyle": {"color": "#D0D5DD"}}, "axisLabel": {"color": "#667085"}},
+            "yAxis": {"type": "value", "minInterval": 1, "splitLine": {"lineStyle": {"color": "#F2F4F7"}}, "axisLabel": {"color": "#98A2B3"}},
+            "series": [{"type": "bar", "barMaxWidth": 26, "data": total_counts,
+                        "itemStyle": {"color": grad("#5FD0F3", "#5B6CF0"), "borderRadius": [6, 6, 0, 0]}}]
+        }, height=280, js={'"__TIP__"': "function(p){var t=%s;return t[p[0].dataIndex];}" % json.dumps(tips, ensure_ascii=False)})
